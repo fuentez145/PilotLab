@@ -7378,4 +7378,65 @@ export const articles: Article[] = [
 			},
 		],
 	},
+	{
+		slug: 'handle-api-429-retries-retry-after',
+		title: 'How to Handle API 429 Rate Limits with Retry-After',
+		seoTitle: 'Handle API 429 Rate Limits with Retry-After | PilotLab',
+		dek: 'Build a polite, bounded API client that honors Retry-After, adds jitter, and avoids turning throttling into a retry storm.',
+		published: '2026-12-03',
+		updated: '2026-12-03',
+		readTime: '8 min read',
+		category: 'API and platform engineering',
+		keyword: 'how to handle API 429 rate limits with Retry-After',
+		intro: 'A 429 response is a rate-limit signal, not an invitation to immediately repeat the same request. For a small product team integrating a third-party API, a naive retry loop can multiply load, delay useful work, and make every worker contend for the same quota. This guide defines a practical client policy: honor Retry-After when present, use bounded exponential backoff with jitter when it is absent, retry only operations that are safe to repeat, and make throttling visible in the queue and dashboards.',
+		relatedService: { label: 'API and platform engineering', href: '/services/api-platform-engineering' },
+		sources: [
+			{ label: 'MDN — 429 Too Many Requests', url: 'https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status/429' },
+			{ label: 'MDN — Retry-After header', url: 'https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Retry-After' },
+			{ label: 'RFC 9110 — HTTP Semantics', url: 'https://www.rfc-editor.org/rfc/rfc9110' },
+			{ label: 'AWS — Throttle requests to your REST APIs', url: 'https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-request-throttling.html' },
+		],
+		sections: [
+			{
+				heading: 'Treat 429 as feedback about the request rate',
+				paragraphs: [
+					'HTTP 429 means the server considers the client to have sent too many requests in a period. The limit might apply to an account, credential, resource, or source address; do not assume every endpoint shares one quota. A 429 can include Retry-After, expressed either as a number of seconds or an HTTP date. Treat it as the server’s requested minimum wait, not as a guarantee that the next attempt will succeed.',
+					'Keep throttling distinct from transient network errors, authentication failures, and validation errors. Retrying a 401 with unchanged credentials or a 400 with unchanged input wastes capacity and obscures the real defect. Parse the status and headers before deciding whether a request belongs back in the queue.',
+				],
+				bullets: ['Record provider, endpoint class, credential or tenant scope (safely), and response status', 'Inspect Retry-After in both supported forms: delay seconds and HTTP date', 'Do not assume the configured quota is a hard ceiling; distributed gateways may enforce limits on a best-effort basis', 'Surface rate-limit responses separately from ordinary application failures'],
+			},
+			{
+				heading: 'Honor Retry-After and cap what your client will wait',
+				paragraphs: [
+					'If Retry-After is a non-negative integer, schedule the next attempt no earlier than that delay. If it is an HTTP date, compare it with the current time and clamp negative delays to zero. Reject malformed values and apply a documented maximum deferral so a corrupt or unexpectedly distant date does not occupy an in-memory worker forever. Persist the scheduled time in a durable queue when work must survive a process restart.',
+					'For example, a client can parse the header into a delay, clamp it to the job’s allowed age, and set `available_at` accordingly. Keep the original response and attempt number in safe operational metadata. If your product cannot wait that long, move the item to a delayed or operator-visible state rather than silently retrying earlier than the provider requested.',
+				],
+				bullets: ['Persist delayed work instead of sleeping inside a scarce worker slot', 'Clamp extreme delays to a business-defined maximum and surface the decision', 'Use a clock with synchronized time when parsing HTTP dates', 'Keep a maximum job age and a clear terminal outcome when it expires'],
+			},
+			{
+				heading: 'Use bounded exponential backoff with jitter when no hint exists',
+				paragraphs: [
+					'When there is no usable Retry-After value, use exponential backoff with randomness: for attempt n, calculate a capped exponential delay and choose a random wait within the permitted range. Jitter prevents many workers that received the same throttle response from waking together and creating another burst. Set a maximum attempt count, total elapsed time, and per-request timeout; exponential delay without a cap is not a retry policy.',
+					'Coordinate retries across the whole application. If each of 20 workers independently retries the same account quota, each worker can obey its own delay while the group still exceeds the provider limit. A shared token bucket or concurrency limit keyed to the relevant credential or account can smooth the aggregate rate. Keep that limiter’s scope no broader than the provider quota: one noisy tenant should not unnecessarily block unrelated integrations.',
+				],
+				bullets: ['Use full or equal jitter and a maximum delay appropriate to the workflow', 'Set a retry budget across attempts and elapsed time', 'Share rate controls across processes when they share one provider quota', 'Reduce concurrency or enqueue work when sustained throttling shows a capacity mismatch'],
+			},
+			{
+				heading: 'Retry only when repeating the operation is safe',
+				paragraphs: [
+					'A 429 response usually indicates rejection before processing, but a client should not build business correctness on an assumption about every proxy or provider implementation. For writes, use the provider’s idempotency-key contract where available, keep the same key across attempts, and know how to query the operation’s status. A connection failure after a write is especially ambiguous: the server may have applied the action even though the client did not receive the response.',
+					'Retry reads and explicitly idempotent operations under a bounded policy. Do not retry a payment, message send, or resource creation merely because a generic HTTP library labels 429 retryable. Confirm the provider’s documented semantics, preserve request identity, and route unknown outcomes to reconciliation rather than generating a second business action.',
+				],
+				bullets: ['Classify methods by application semantics, not just HTTP verb', 'Reuse stable idempotency keys across retries when the API supports them', 'Reconcile unknown write outcomes before resubmitting', 'Do not retry permanent 4xx errors or authentication failures without a changed input or credential'],
+			},
+			{
+				heading: 'Verify the policy under a synchronized burst',
+				paragraphs: [
+					'Test a controlled mock endpoint that returns 429 with a seconds-based Retry-After, an HTTP-date value, a missing header, a malformed header, and a long delay. Use a fake clock and deterministic random source so tests can assert that no retry happens before the requested wait and that fallback delays remain within the configured bounds. Then simulate many workers receiving a throttle response together and confirm jitter and shared concurrency controls spread the next attempts.',
+					'In staging, verify the real provider’s status and headers without deliberately flooding a production account. Monitor 429 rate, retries per job, queue age, time spent delayed, success after retry, exhausted attempts, and provider-specific quota scope. If throttling persists, reduce offered load, batch where supported, cache safe reads, or request an appropriate quota change; do not hide sustained overload behind an infinite retry loop.',
+				],
+				bullets: ['No attempt precedes a valid Retry-After delay', 'Malformed or absent hints fall back safely and remain observable', 'A synchronized burst does not cause every worker to retry simultaneously', 'Repeated write attempts cannot duplicate an irreversible side effect', 'Exhausted work enters a visible dead-letter or manual-review state', 'Dashboards distinguish provider throttling from network and application errors'],
+			},
+		],
+	},
 ];

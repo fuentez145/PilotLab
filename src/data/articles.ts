@@ -7438,5 +7438,64 @@ export const articles: Article[] = [
 				bullets: ['No attempt precedes a valid Retry-After delay', 'Malformed or absent hints fall back safely and remain observable', 'A synchronized burst does not cause every worker to retry simultaneously', 'Repeated write attempts cannot duplicate an irreversible side effect', 'Exhausted work enters a visible dead-letter or manual-review state', 'Dashboards distinguish provider throttling from network and application errors'],
 			},
 		],
-	},
-];
+		},
+		{
+			slug: 'design-idempotent-post-api-retries',
+			title: 'Design Idempotent POST Retries for a Reliable API',
+			seoTitle: 'Design Idempotent POST Retries for APIs | PilotLab',
+			dek: 'Prevent duplicate business actions when a client loses a response: scope a request key, persist the outcome atomically, and define what happens during concurrent retries.',
+			published: '2026-12-04',
+			updated: '2026-12-04',
+			readTime: '9 min read',
+			category: 'API and platform engineering',
+			keyword: 'design idempotent POST retries for an API',
+			intro: 'A client can time out after an API has committed a payment, created a job, or reserved inventory. Retrying may be necessary, but repeating the business action is not. An idempotency key lets a client identify one logical operation across attempts; the server still has to enforce that identity under concurrency and crashes. This guide gives a storage and request-flow design for a small API, explains the limits of replaying a saved response, and lays out tests for the ambiguous outcomes that cause duplicate work.',
+			relatedService: { label: 'API and platform engineering', href: '/services/api-platform-engineering' },
+			sources: [
+				{ label: 'MDN — Idempotency-Key header', url: 'https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Idempotency-Key' },
+				{ label: 'Stripe — Idempotent requests', url: 'https://docs.stripe.com/api/idempotent_requests' },
+			],
+			sections: [
+				{
+					heading: 'Define the operation identity before retrying',
+					paragraphs: [
+						'An idempotency key names one intended operation, not one HTTP attempt. The client creates a fresh unpredictable key when a user begins an action, then reuses it for retries of that same action. A new purchase or job submission needs a new key. Scope the record by authenticated principal or tenant and endpoint so another account cannot collide with or inspect it.',
+						'Publish which endpoints require keys, accepted format and size, retention period, and replay behavior. MDN describes the header as non-standard and experimental; treat it as an application contract rather than assuming universal intermediary or client behavior. The server remains responsible for validating and enforcing that contract.',
+					],
+					bullets: ['Generate the key once per user intent and preserve it through network retries', 'Scope uniqueness by tenant/principal plus operation or route', 'Reject missing, malformed, or oversized keys on endpoints that require them', 'Document expiry: after a record expires, the same key may no longer prevent a duplicate', 'Do not use the key itself as authorization or expose it in logs'],
+				},
+				{
+					heading: 'Bind a key to the request fingerprint',
+					paragraphs: [
+						'Store a canonical fingerprint of the meaningful request inputs with the key. Include the operation and normalized payload fields that determine the business action; exclude volatile transport details such as trace IDs. If the same key arrives with a different fingerprint, reject it rather than returning a result for a different request. Hashing can reduce stored sensitive data, but the canonicalization rules themselves must be stable and versioned.',
+						'Authenticate and authorize every attempt before returning a saved result. A replay must not let a revoked user retrieve data they can no longer access. Validate current tenant and resource scope, and decide whether the original response can safely be replayed or whether the API should return an operation identifier and let the caller fetch current status.',
+					],
+					bullets: ['Persist a unique constraint on (tenant, operation, idempotency key)', 'Compare a stable payload fingerprint on duplicate keys', 'Return a documented conflict for a key currently processing and a validation error for a changed payload', 'Re-check authorization before replaying a stored result', 'Avoid storing sensitive response bodies longer than necessary'],
+				},
+				{
+					heading: 'Make claim and business state atomic where possible',
+					paragraphs: [
+						'For a database-local action, create the idempotency record and business row in one transaction. A typical record has scope, key, fingerprint, state, operation ID, response status/body or result reference, and expiry. A unique insert elects one request as owner; concurrent requests that lose the insert read the existing state instead of performing the effect again. Commit the business change and completed result together so a process crash cannot leave one committed without the other.',
+						'For long-running work, atomically persist the operation and an outbox or queue record, return an operation ID, and expose a status endpoint. Do not hold a database transaction open while calling a remote provider. External effects cannot generally share your local transaction: pass a stable provider key when supported, store the provider operation reference, and reconcile ambiguous timeouts before creating another effect.',
+					],
+					bullets: ['Use a database uniqueness constraint; an application-level check-then-insert races', 'Keep local business mutation and completed result in the same transaction', 'For async work, atomically write an operation plus outbox record', 'Never leave an in-progress record stuck forever: use leases or operator-visible recovery', 'Assume external side effects can succeed even when your process never receives the response'],
+				},
+				{
+					heading: 'Specify duplicate and failure responses',
+					paragraphs: [
+						'Choose deterministic behavior for each state. A completed matching request can return the stored result or a link to the existing operation. A request that is still running can return a documented conflict with retry guidance or the operation resource. A matching key with a different fingerprint should fail clearly. Define whether validation failures are recorded: if they are not, a corrected request may reuse the key; if they are, clients need a new key after changing the payload. Align this policy with the downstream provider rather than assuming every API has the same rules.',
+						'Keep retry behavior bounded. Clients should retry only transient or ambiguous failures, preserve the same key for the same intent, and stop on authorization or validation errors. If the outcome is unknown after a timeout, query by operation ID or reconcile against the system of record; a new key would describe a new operation and can create a duplicate.',
+					],
+					bullets: ['Same key and same payload, completed: return the original logical outcome', 'Same key and same payload, in progress: return a documented in-progress response', 'Same key but different payload: reject; never silently reinterpret the key', 'Validation or authorization failure: define whether the key is consumed and document it', 'Client timeout after possible commit: query status or retry with the exact same key'],
+				},
+				{
+					heading: 'Test races, crashes, retention, and downstream behavior',
+					paragraphs: [
+						'Use integration tests against the real database engine and transaction isolation. Send concurrent requests with one key and assert one business effect, then repeat with a changed payload and assert rejection. Inject a crash after the database commit but before the response, and a separate failure after a downstream provider acts but before your service records success. Verify restart recovery and that provider reconciliation or its own idempotency contract prevents a second external action.',
+						'Monitor duplicate-key hits, fingerprint conflicts, in-progress age, expired records, replay rates, downstream unknown outcomes, and idempotency storage growth. Retention is a correctness decision: deleting a record too soon reopens the duplicate window, while retaining full responses forever increases privacy and storage costs. Provide a cleanup policy and preserve a durable business operation ID where later support or audit needs require it.',
+					],
+					bullets: ['Concurrent same-key requests produce one business effect and a consistent outcome', 'A lost response after commit is recoverable without creating a second operation', 'Same key with changed inputs is rejected under concurrent load too', 'Crash recovery handles abandoned in-progress records without racing the original worker', 'Expiry, cleanup, data deletion, and replay behavior are tested and documented', 'Metrics and logs correlate operation IDs without recording secrets or raw keys'],
+				},
+			],
+		},
+	];
